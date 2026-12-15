@@ -66,6 +66,15 @@ Bahr's task tracker (homework first; may grow to all tasks): a Hebrew (RTL) inst
   "unsure, try next time". An event stays in the calendar holding it; `syncBlockEvent_` moves it only with
   `relocate` (the calendar it belongs in changed in the app: category calendar, a default, the task's category) or
   when `calendar_id` is empty (placed by an older version).
+- **One event per row (backend v11).** `calendar_event_id` / `calendar_id` belong to the server: `batch_` drops them
+  from the app's rows (`SERVER_OWNED`), because the app sends a whole row again when an answer is lost, and an old copy
+  with `calendar_event_id: ''` used to unlink the event so a second one was made. Every event the sync makes carries
+  the row's id as a tag (`ROW_TAG`), and before making one `ownEvent_` looks at the row's time for an event with that
+  tag (or, for older events, the same title and time and the app's footer that no other row points to) and reuses it.
+  Rows made by approving a suggestion get ids derived from the suggestion's id (`stableId` in suggestions.js), so
+  approving it twice updates the same rows. `listDuplicateEvents` / `removeDuplicateEventsNow` (run from the editor)
+  list / delete copies left from before. Never create events for tasks or blocks directly in Google Calendar, and
+  never in the shared calendar that the separate "Calendar Mirror" script fills: it copies them there itself.
 - Look ("a student diary on graph paper"): colour tokens live at the top of `styles.css` — ink on cool paper,
   one blue accent, red only for overdue / due times, course colour as the only other colour. Font: IBM Plex Sans
   Hebrew. Tasks are grouped by day into one list per day (rows with dividers), with the deadline at the end of
@@ -89,4 +98,5 @@ assignments, every 15 min) + AI review (Gemini suggests tasks not already covere
 7. ✅ A Google Calendar per category, with defaults for courses and for everything else (schema 8).
 8. ✅ Changes made in Google Calendar come back within about a minute (calendar triggers; schema 9).
 9. ✅ Future tasks: a start date keeps a task out of sight until the day Bahr can start it (schema 10).
+10. ✅ No duplicate calendar events: one event per row, even when a save is sent twice (backend v11).
 Tests (Playwright + fake Apps Script services) are not in the repo; keep behaviour covered when changing things.

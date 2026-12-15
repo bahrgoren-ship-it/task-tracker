@@ -198,11 +198,12 @@ class Store {
     this.scheduleFlush();
   }
 
-  saveTask(patch) {
+  // opts.id: the id for a new row (a suggestion makes the same ids every time, see suggestions.js)
+  saveTask(patch, opts = {}) {
     const now = nowStampIL();
     const row = { ...patch, updated_at: now };
     if (!row.id) {
-      row.id = newId('t');
+      row.id = opts.id || newId('t');
       row.created_at = now;
       row.source = row.source || 'manual';
       row.status = row.status || 'todo';
@@ -217,8 +218,8 @@ class Store {
 
   /* ---------- time tracking ---------- */
   // A session = a stretch of real work on a task (from the timer or added by hand).
-  saveSession(row) {
-    const full = { kind: 'manual', note: '', ...row, id: row.id || newId('s'), updated_at: nowStampIL() };
+  saveSession(row, opts = {}) {
+    const full = { kind: 'manual', note: '', ...row, id: row.id || opts.id || newId('s'), updated_at: nowStampIL() };
     this.change({ op: 'upsert', table: 'sessions', row: full });
     return full.id;
   }
@@ -235,9 +236,9 @@ class Store {
   }
 
   /* ---------- work blocks (planner) ---------- */
-  saveBlock(row) {
+  saveBlock(row, opts = {}) {
     const full = { ...row, updated_at: nowStampIL() };
-    if (!full.id) { full.id = newId('b'); full.state = full.state || 'planned'; full.sync_calendar = full.sync_calendar ?? ''; full.calendar_event_id = ''; full.note = full.note || ''; }
+    if (!full.id) { full.id = opts.id || newId('b'); full.state = full.state || 'planned'; full.sync_calendar = full.sync_calendar ?? ''; full.calendar_event_id = ''; full.note = full.note || ''; }
     this.change({ op: 'upsert', table: 'blocks', row: full });
     return full.id;
   }

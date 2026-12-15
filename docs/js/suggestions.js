@@ -166,13 +166,25 @@ function mark(id, status, result = '') {
   store.change({ op: 'upsert', table: 'suggestions', row: { id, status, decided_at: status === 'pending' ? '' : nowStampIL(), result } });
 }
 
-/** Makes the change; returns a function that undoes it. */
-function apply(p) {
+/**
+ * The id of a row a suggestion makes: always the same for the same suggestion and part, so approving it twice (on a
+ * second device that hadn't heard yet, or a save the app sends again) updates those rows instead of making copies
+ * (and copies of their calendar events).
+ */
+function stableId(prefix, sgId, part) {
+  let h = 2166136261;
+  for (const ch of `${sgId}|${part}`) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
+  return `${prefix}_${((h >>> 0) % 36 ** 6).toString(36).padStart(6, '0')}`;
+}
+
+/** Makes the change; returns a function that undoes it. sgId = the suggestion's id. */
+function apply(p, sgId) {
   const f = p.fields;
   if (p.table === 'tasks') {
     if (p.op === 'create') {
-      const id = store.saveTask({ ...f, source: 'ai' });
-      const made = p.blocks.map((b) => store.saveBlock({ task_id: id, start: b.start, end: b.end, state: 'planned' }));
+      const id = store.saveTask({ ...f, source: 'ai' }, { id: stableId('t', sgId, 'task') });
+      const made = p.blocks.map((b, i) => store.saveBlock({ task_id: id, start: b.start, end: b.end, state: 'planned' },
+        { id: stableId('b', sgId, `block${i}`) }));
       return { result: id, undo: () => { made.forEach((b) => store.deleteBlock(b)); store.deleteTask(id); } };
     }
     if (p.op === 'update') {
@@ -186,7 +198,7 @@ function apply(p) {
   }
   if (p.table === 'blocks') {
     if (p.op === 'create') {
-      const id = store.saveBlock({ ...f, state: f.state && f.state !== 'draft' ? f.state : 'planned' });
+      const id = store.saveBlock({ ...f, state: f.state && f.state !== 'draft' ? f.state : 'planned' }, { id: stableId('b', sgId, 'block') });
       return { result: id, undo: () => store.deleteBlock(id) };
     }
     if (p.op === 'update') {
@@ -202,7 +214,7 @@ function apply(p) {
   // sessions
   if (p.op === 'create') {
     const minutes = f.minutes || String(Math.max(1, Math.round((Date.parse(f.end.replace(' ', 'T')) - Date.parse(f.start.replace(' ', 'T'))) / 60000)));
-    const id = store.saveSession({ ...f, minutes, end: f.end || '', kind: 'manual' });
+    const id = store.saveSession({ ...f, minutes, end: f.end || '', kind: 'manual' }, { id: stableId('s', sgId, 'session') });
     return { result: id, undo: () => store.deleteSession(id) };
   }
   if (p.op === 'update') {
@@ -259,7 +271,7 @@ export function onClick(e) {
   if (p.op === 'delete' && p.table === 'tasks' && !confirm(`למחוק את „${p.target.title}”?`)) return true;
   if (p.op === 'update' && (p.table === 'courses' || p.table === 'groups') && p.fields.active === 'FALSE' &&
     !confirm(`להעביר את „${p.target.name_he || p.target.name}” לארכיון? היא תיעלם מהמסכים עם המשימות שלה; שום דבר לא נמחק.`)) return true;
-  const done = apply(p);
+  const done = apply(p, id);
   mark(id, 'approved', done.result);
   ui.toast('בוצע', { label: 'בטל', fn: () => { done.undo(); mark(id, 'pending'); } });
   return true;

@@ -25,12 +25,14 @@
 
 const SHEET_ID = '10qLYln2zUiMo7dEI3xZ8pj4ncGX7TRmATZNuZfvUfWM';
 const TZ = 'Asia/Jerusalem';
-const API_VERSION = 10; // 5: calendars action, chosen blocks calendar, batch returns fresh rows · 6: suggestions tab
+const API_VERSION = 11; // 5: calendars action, chosen blocks calendar, batch returns fresh rows · 6: suggestions tab
 // · 7: categories and meta categories (tabs courses + groups) written by the app, archive
 // · 8: a Google Calendar per category (courses.calendar; defaults: courses / everything else), blocks.calendar_id
 // · 9: changes made in Google Calendar come back within about a minute (calendar triggers; bootstrap {pull: 1});
 //   no drafts / "אשר תכנון" any more — a block placed on the planner is in the calendar at once
 // · 10: future tasks — tasks.start_date (the app hides a task until the day Bahr can start it)
+// · 11: no duplicate calendar events — the server owns calendar_event_id / calendar_id (a batch the app sends again
+//   can't unlink an event), each event carries its row's id as a tag, and an existing event is reused before one is made
 const SCHEMA_VERSION = 10; // bump when SCHEMA / settings change; the Sheet is migrated automatically
 
 // Column order of each tab. Must match row 1 of the Sheet (see SCHEMA.md).
@@ -95,6 +97,9 @@ const WRITABLE = ['tasks', 'sessions', 'blocks', 'courses', 'groups', 'moodle_in
 const DELETABLE = ['tasks', 'sessions', 'blocks', 'courses', 'groups'];
 // A row must have these to be created. A change to a row that no longer exists (deleted on another device, merged
 // as a duplicate…) without them is dropped instead of creating half a row.
+// Columns only the server writes (the calendar sync). The app sends whole rows, often again after a lost answer, and
+// an old copy of a row has calendar_event_id '' — taking that from the app unlinked the event and made a second one.
+const SERVER_OWNED = { tasks: ['calendar_event_id'], blocks: ['calendar_event_id', 'calendar_id'] };
 const REQUIRED = { tasks: ['title'], sessions: ['task_id', 'start'], blocks: ['task_id', 'start', 'end'],
   courses: ['name_he'], groups: ['name'], moodle_inbox: ['moodle_ref'], suggestions: ['op'] };
 // How Date cells (if someone typed a real date into the Sheet) are turned back into text.
@@ -243,6 +248,7 @@ function batch_(ops) {
     if (o.op === 'upsert') {
       const patch = o.row || {}, id = patch[KEY_COLUMN[o.table]], need = REQUIRED[o.table];
       if (o.table === 'blocks' && patch.state === 'draft') patch.state = 'planned'; // no drafts since v9 (an old app copy)
+      (SERVER_OWNED[o.table] || []).forEach(function (c) { delete patch[c]; }); // only the calendar sync writes these
       if (need && id && need.some(function (c) { return !patch[c]; }) && !rowExists_(o.table, id)) {
         results.push({ table: o.table, deleted: id }); // gone: tell the app to drop it too
         return;
@@ -940,14 +946,26 @@ function syncTaskEvent_(task, cal, enabled, courses) {
   const course = courseName_(courses, task.course);
   const title = (task.status === 'done' ? '✓ ' : '⏰ ') + task.title + (course ? ' · ' + course : '') +
     (task.due_time ? ' (עד ' + task.due_time + ')' : '');
-  const desc = (task.notes ? task.notes + '\n\n' : '') + 'נוצר ממעקב המשימות: ' + APP_URL;
+  const desc = (task.notes ? task.notes + '\n\n' : '') + TASK_MARK + ': ' + APP_URL;
   const day = toDate_(task.due_date);
   if (ev) {
+    tag_(ev, task.id);
     if (ev.getTitle() !== title) ev.setTitle(title);
     if (fmt_(ev.getAllDayStartDate(), 'yyyy-MM-dd') !== task.due_date) ev.setAllDayDate(day);
     if (ev.getDescription() !== desc) ev.setDescription(desc);
   } else {
+    // an event of this task that is already there (made by an earlier run whose link was lost): use it, never a second one
+    const found = ownEvent_('tasks', cal, task.id, title, day, null, TASK_MARK);
+    if (found === undefined) return; // Google didn't answer: the next run tries again
+    if (found) {
+      if (found.getDescription() !== desc) found.setDescription(desc);
+      link_('tasks', task.id, found.getId());
+      upsert_('tasks', { id: task.id, calendar_event_id: found.getId() }, { touch: false });
+      return;
+    }
     const created = cal.createAllDayEvent(title, day, { description: desc });
+    tag_(created, task.id);
+    link_('tasks', task.id, created.getId());
     upsert_('tasks', { id: task.id, calendar_event_id: created.getId() }, { touch: false });
   }
 }
@@ -987,7 +1005,17 @@ function syncBlockEvent_(b, ctx, enabled, tasks, courses, relocate) {
   const course = courseName_(courses, t.course);
   const title = (b.state === 'done' ? '✓ ' : '📚 ') + t.title + (course ? ' · ' + course : '');
   const s = toDate_(b.start), e = toDate_(b.end);
+  if (!ev) { // an event of this block that is already there (made by an earlier run whose link was lost): use it
+    const found = ownEvent_('blocks', cal, b.id, title, s, e, BLOCK_MARK);
+    if (found === undefined) return; // Google didn't answer: the next run tries again (never make a duplicate)
+    if (found) {
+      ev = found;
+      link_('blocks', b.id, ev.getId());
+      upsert_('blocks', { id: b.id, calendar_event_id: ev.getId(), calendar_id: cal.getId() }, { touch: false });
+    }
+  }
   if (ev) {
+    tag_(ev, b.id);
     if (ev.getTitle() !== title) ev.setTitle(title);
     if (ev.getStartTime().getTime() !== s.getTime() || ev.getEndTime().getTime() !== e.getTime()) ev.setTime(s, e);
     // the note changed in the app: write it into the description (a description Bahr wrote with the same text stays)
@@ -995,9 +1023,107 @@ function syncBlockEvent_(b, ctx, enabled, tasks, courses, relocate) {
     if (b.calendar_id !== cal.getId()) upsert_('blocks', { id: b.id, calendar_id: cal.getId() }, { touch: false });
   } else {
     const created = cal.createEvent(title, s, e, { description: blockDesc_(b.note) });
+    tag_(created, b.id);
+    link_('blocks', b.id, created.getId());
     upsert_('blocks', { id: b.id, calendar_event_id: created.getId(), calendar_id: cal.getId() }, { touch: false });
   }
 }
+
+/* --- one event per row (no duplicates) ---- */
+const ROW_TAG = 'trackerRowId'; // hidden tag on each event the sync makes: the id of its task / block row
+const TASK_MARK = 'נוצר ממעקב המשימות'; // start of the app's footer in a deadline event's description
+let LINKED_ = null; // { tasks: {eventId: rowId}, blocks: {…} } for this run
+
+/** Which events rows already point to (read once per run, kept up to date by link_). */
+function linked_(table) {
+  if (!LINKED_) LINKED_ = {};
+  if (!LINKED_[table]) {
+    const m = {};
+    readTable_(table).forEach(function (r) { if (r.calendar_event_id) m[r.calendar_event_id] = r.id; });
+    LINKED_[table] = m;
+  }
+  return LINKED_[table];
+}
+function link_(table, rowId, eventId) { linked_(table)[eventId] = rowId; }
+
+/** Puts the row's id on the event (once). A failure is harmless: the row still points to the event. */
+function tag_(ev, rowId) {
+  try { if (ev.getTag(ROW_TAG) !== rowId) ev.setTag(ROW_TAG, rowId); } catch (err) { /* ignore */ }
+}
+
+/**
+ * The event this row already has in cal although the row doesn't point to it (its link was lost), or null; undefined
+ * when Google didn't answer. Looks at the row's time only (end null = an all-day event on that day): first an event
+ * tagged with the row's id, then — for events made before tags — one with the same title, the same time and the app's
+ * footer that no other row points to. Events Bahr made himself never have the footer, so they are never taken.
+ */
+function ownEvent_(table, cal, rowId, title, start, end, mark) {
+  let list;
+  try { list = end ? cal.getEvents(start, end) : cal.getEventsForDay(start); } catch (err) { return undefined; }
+  const links = linked_(table);
+  let old = null;
+  for (let i = 0; i < list.length; i++) {
+    const ev = list[i];
+    let tag = '';
+    try { tag = ev.getTag(ROW_TAG) || ''; } catch (err) { /* no tag */ }
+    if (tag === rowId) return ev;
+    if (tag || old) continue;
+    const owner = links[ev.getId()];
+    if (owner && owner !== rowId) continue;
+    const sameTime = end
+      ? !ev.isAllDayEvent() && ev.getStartTime().getTime() === start.getTime() && ev.getEndTime().getTime() === end.getTime()
+      : ev.isAllDayEvent();
+    if (sameTime && ev.getTitle() === title && String(ev.getDescription() || '').indexOf(mark) >= 0) old = ev;
+  }
+  return old;
+}
+
+/**
+ * Finds events the sync made twice: an event with the app's footer, at the same time and with the same title as a
+ * row's own event in the same calendar, that no row points to. removeDuplicateEvents(false) only lists them in the
+ * log; removeDuplicateEvents(true) deletes them. Events Bahr made himself (no footer) are never touched.
+ * Run it from the editor once after updating the script: listDuplicateEvents, then removeDuplicateEventsNow.
+ */
+function removeDuplicateEvents(really) {
+  const from = new Date(Date.now() - 14 * 24 * 3600 * 1000), to = new Date(Date.now() + 180 * 24 * 3600 * 1000);
+  const ours = {};
+  ['tasks', 'blocks'].forEach(function (t) { readTable_(t).forEach(function (r) { if (r.calendar_event_id) ours[r.calendar_event_id] = true; }); });
+  const tasks = {};
+  readTable_('tasks').forEach(function (t) { tasks[t.id] = t; });
+  const ctx = blockCals_(tasks, courseMap_(), groupMap_());
+  const cals = {};
+  readTable_('blocks').forEach(function (b) {
+    const c = b.calendar_event_id ? ctx.holder(b) : null;
+    if (c) cals[c.getId()] = c;
+  });
+  const dcal = calendar_('deadlines', false);
+  if (dcal) cals[dcal.getId()] = dcal;
+  let found = 0;
+  Object.keys(cals).forEach(function (id) {
+    const groups = {};
+    cals[id].getEvents(from, to).forEach(function (ev) {
+      const desc = String(ev.getDescription() || '');
+      if (desc.indexOf(BLOCK_MARK) < 0 && desc.indexOf(TASK_MARK) < 0) return;
+      const key = ev.getTitle() + '|' + ev.getStartTime().getTime() + '|' + ev.getEndTime().getTime();
+      (groups[key] = groups[key] || []).push(ev);
+    });
+    Object.keys(groups).forEach(function (key) {
+      const list = groups[key];
+      if (list.length < 2 || !list.some(function (ev) { return ours[ev.getId()]; })) return; // keep it if no row has one
+      list.forEach(function (ev) {
+        if (ours[ev.getId()]) return;
+        found++;
+        Logger.log((really ? 'deleted: ' : 'duplicate: ') + cals[id].getName() + ' · ' + ev.getTitle() + ' · ' +
+          fmt_(ev.getStartTime(), 'yyyy-MM-dd HH:mm'));
+        if (really) ev.deleteEvent();
+      });
+    });
+  });
+  Logger.log(found + (really ? ' duplicate events deleted' : ' duplicate events found (nothing deleted)'));
+  return found;
+}
+function listDuplicateEvents() { return removeDuplicateEvents(false); }
+function removeDuplicateEventsNow() { return removeDuplicateEvents(true); }
 
 /** After a save from the app: sync only the rows that changed. */
 function syncSome_(c) {
