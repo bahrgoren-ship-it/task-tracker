@@ -22,6 +22,20 @@ const KEY = { tasks: 'id', sessions: 'id', blocks: 'id', courses: 'slug', groups
 export const CATEGORIES_API = 7;
 // backend version that saves tasks.start_date (future tasks); an older one would silently drop it
 export const FUTURE_API = 10;
+// backend version that keeps one calendar event per row (no duplicates); an older one makes copies (see AGENTS.md)
+export const ONE_EVENT_API = 11;
+
+// Columns only the server's calendar sync writes. They never leave the app: a queued row that is sent again (its
+// answer was lost) or a stale local copy would otherwise carry calendar_event_id '' and unlink the row's event, and
+// the next sync would make a second one. Stripped here as well as on the server, so even an old server is safe.
+const SERVER_OWNED = { tasks: ['calendar_event_id'], blocks: ['calendar_event_id', 'calendar_id'] };
+function outgoing(op) {
+  const drop = op.op === 'upsert' && SERVER_OWNED[op.table];
+  if (!drop || !drop.some((c) => c in op.row)) return op;
+  const row = { ...op.row };
+  drop.forEach((c) => { delete row[c]; });
+  return { ...op, row };
+}
 
 export function newId(prefix) {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -132,7 +146,7 @@ class Store {
     while (this._flushing) { try { await this._flushing; } catch { /* its own caller reports it */ } }
     if (!this.configured || !this.queue.length) return;
     const ops = this.queue.slice();
-    const run = this._flushing = this.call({ action: 'batch', ops });
+    const run = this._flushing = this.call({ action: 'batch', ops: ops.map(outgoing) });
     this.status = 'syncing'; this.emit();
     try {
       const res = await run;
@@ -214,6 +228,8 @@ class Store {
 
   deleteTask(id) { this.change({ op: 'delete', table: 'tasks', id }); }
   /** Can a task get a start date (a future task)? Needs backend v10 (FUTURE_API). */
+  // false = the server is older than v11 and can still make copies of calendar events (it must be updated)
+  get oneEventPerRow() { return !this.configured || this.isDemo || !this.apiVersion || this.apiVersion >= ONE_EVENT_API; }
   get canSaveStartDate() { return this.configured && (this.isDemo || this.apiVersion >= FUTURE_API); }
 
   /* ---------- time tracking ---------- */

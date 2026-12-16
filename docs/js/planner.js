@@ -332,8 +332,13 @@ function calendarWhere(blocks) {
 }
 
 function calendarNotice() {
+  if (store.setting('sync_blocks_to_calendar') !== 'TRUE') return '';
+  if (!store.oneEventPerRow) { // a server older than v11 can still make copies of events: say so where blocks are placed
+    return noticeHtml({ tone: 'warn', title: 'השרת לא מעודכן — ייתכנו אירועים כפולים ביומן',
+      body: 'הדבק את Code.gs החדש ב-Apps Script ופרוס גרסה חדשה (SETUP.md → „עדכון לגרסה 11”).' });
+  }
   const st = calendarState();
-  if (st.kind !== 'error' || store.setting('sync_blocks_to_calendar') !== 'TRUE') return '';
+  if (st.kind !== 'error') return '';
   return noticeHtml({ tone: 'err', ...calendarText(st), tech: st.tech, dismiss: `cal:${st.tech}` });
 }
 
