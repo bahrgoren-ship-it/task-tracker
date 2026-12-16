@@ -1079,9 +1079,11 @@ function ownEvent_(table, cal, rowId, title, start, end, mark) {
 }
 
 /**
- * Finds events the sync made twice: an event with the app's footer, at the same time and with the same title as a
- * row's own event in the same calendar, that no row points to. removeDuplicateEvents(false) only lists them in the
- * log; removeDuplicateEvents(true) deletes them. Events Bahr made himself (no footer) are never touched.
+ * Finds events the sync made twice: an event with the app's footer that no row points to, in a calendar where a row's
+ * own event has the same title (a copy left when a row's link was lost — also when the row was moved to another time
+ * afterwards, so the copy stayed at the old time). removeDuplicateEvents(false) only lists them in the log;
+ * removeDuplicateEvents(true) deletes them. Events Bahr made himself (no footer) are never touched, and nothing is
+ * deleted in a calendar where no row has an event with that title.
  * Run it from the editor once after updating the script: listDuplicateEvents, then removeDuplicateEventsNow.
  */
 function removeDuplicateEvents(really) {
@@ -1100,23 +1102,18 @@ function removeDuplicateEvents(really) {
   if (dcal) cals[dcal.getId()] = dcal;
   let found = 0;
   Object.keys(cals).forEach(function (id) {
-    const groups = {};
+    const made = [], titles = {};
     cals[id].getEvents(from, to).forEach(function (ev) {
       const desc = String(ev.getDescription() || '');
       if (desc.indexOf(BLOCK_MARK) < 0 && desc.indexOf(TASK_MARK) < 0) return;
-      const key = ev.getTitle() + '|' + ev.getStartTime().getTime() + '|' + ev.getEndTime().getTime();
-      (groups[key] = groups[key] || []).push(ev);
+      if (ours[ev.getId()]) titles[ev.getTitle()] = true; else made.push(ev);
     });
-    Object.keys(groups).forEach(function (key) {
-      const list = groups[key];
-      if (list.length < 2 || !list.some(function (ev) { return ours[ev.getId()]; })) return; // keep it if no row has one
-      list.forEach(function (ev) {
-        if (ours[ev.getId()]) return;
-        found++;
-        Logger.log((really ? 'deleted: ' : 'duplicate: ') + cals[id].getName() + ' · ' + ev.getTitle() + ' · ' +
-          fmt_(ev.getStartTime(), 'yyyy-MM-dd HH:mm'));
-        if (really) ev.deleteEvent();
-      });
+    made.forEach(function (ev) {
+      if (!titles[ev.getTitle()]) return; // no row has an event like it here: leave it
+      found++;
+      Logger.log((really ? 'deleted: ' : 'duplicate: ') + cals[id].getName() + ' · ' + ev.getTitle() + ' · ' +
+        fmt_(ev.getStartTime(), 'yyyy-MM-dd HH:mm'));
+      if (really) ev.deleteEvent();
     });
   });
   Logger.log(found + (really ? ' duplicate events deleted' : ' duplicate events found (nothing deleted)'));

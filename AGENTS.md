@@ -72,8 +72,12 @@ Bahr's task tracker (homework first; may grow to all tasks): a Hebrew (RTL) inst
   the row's id as a tag (`ROW_TAG`), and before making one `ownEvent_` looks at the row's time for an event with that
   tag (or, for older events, the same title and time and the app's footer that no other row points to) and reuses it.
   Rows made by approving a suggestion get ids derived from the suggestion's id (`stableId` in suggestions.js), so
-  approving it twice updates the same rows. `listDuplicateEvents` / `removeDuplicateEventsNow` (run from the editor)
-  list / delete copies left from before. Never create events for tasks or blocks directly in Google Calendar, and
+  approving it twice updates the same rows. The app never sends those two columns either (`outgoing` in store.js strips
+  them from every queued op), so even a server older than v11 can't be made to unlink an event; while the server is
+  older than v11 (`store.oneEventPerRow` false) the planner and settings say it must be updated. `listDuplicateEvents` /
+  `removeDuplicateEventsNow` (run from the editor) list / delete copies left from before: an event with the app's footer
+  that no row points to, in a calendar where a row's own event has the same title (also when that row was moved to
+  another time afterwards). Never create events for tasks or blocks directly in Google Calendar, and
   never in the shared calendar that the separate "Calendar Mirror" script fills: it copies them there itself.
 - Look ("a student diary on graph paper"): colour tokens live at the top of `styles.css` — ink on cool paper,
   one blue accent, red only for overdue / due times, course colour as the only other colour. Font: IBM Plex Sans

@@ -1,5 +1,5 @@
 // Main UI: tasks screen, task editor, timer, settings. Plain JS, no build step.
-import { store } from './store.js';
+import { store, ONE_EVENT_API } from './store.js';
 import { bucketOf, dueLabel, todayIL, addDays, dayDiff, shortDate, weekday, fmtMinutes, fmtClock, startsLater, startFrom, startOn } from './dates.js';
 import * as timer from './timer.js';
 import * as planner from './planner.js';
@@ -739,6 +739,8 @@ function calendarSettingsHtml() {
     <p class="hint small">כל בלוק בתכנון מופיע ביומן מיד (בלוק מסוים אפשר להשאיר בחוץ בעריכת הבלוק). ${perCat ? 'כל קטגוריה יכולה לבחור יומן משלה: „קטגוריות” → עריכת הקטגוריה. '
       : store.apiVersion >= 5 ? 'כדי לבחור יומן לכל קטגוריה צריך לעדכן את השרת (Apps Script) — ראה SETUP.md. ' : ''}הזזה או מחיקה של האירוע ביומן מעדכנת את האפליקציה.</p>
     <label class="check"><input type="checkbox" data-set="sync_deadlines_to_calendar" ${store.setting('sync_deadlines_to_calendar') === 'TRUE' ? 'checked' : ''}> תאריכי הגשה ביומן נפרד „משימות – הגשות”</label>
+    ${on && !store.oneEventPerRow ? noticeHtml({ tone: 'warn', title: 'השרת לא מעודכן — ייתכנו אירועים כפולים ביומן',
+      body: `השרת (Apps Script) בגרסה ${store.apiVersion}, והגרסה שמונעת כפילויות היא ${ONE_EVENT_API}. הדבק את Code.gs החדש ופרוס גרסה חדשה (SETUP.md → „עדכון לגרסה 11”).`, tech: '' }) : ''}
     ${st.kind === 'error' ? noticeHtml({ tone: 'err', ...calendarText(st), action: '', tech: st.tech })
       : st.kind === 'ok' && st.at ? `<p class="hint small">✓ סונכרן לאחרונה ${esc(whenLabel(st.at))}</p>` : ''}`;
 }
